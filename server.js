@@ -51,6 +51,8 @@ const THEME_LINE_COLOR = process.env.THEME_LINE_COLOR || "rgba(15,23,42,0.1)";
 const THEME_INPUT_COLOR = process.env.THEME_INPUT_COLOR || "#ffffff";
 const THEME_BUTTON_COLOR = process.env.THEME_BUTTON_COLOR || "#ffffff";
 const THEME_CODE_BLOCK_COLOR = process.env.THEME_CODE_BLOCK_COLOR || "#f3f6fb";
+const CUSTOM_HEAD_HTML = process.env.CUSTOM_HEAD_HTML || "";
+const CUSTOM_BODY_HTML = process.env.CUSTOM_BODY_HTML || "";
 
 const FAVICON_BASE64 = process.env.FAVICON_BASE64 || "";
 const ICON_192_BASE64 = process.env.ICON_192_BASE64 || "";
@@ -1040,7 +1042,9 @@ function renderIndexHtml() {
   return template
     .replaceAll("__HTML_LANG__", escapeHtml(SITE_LANGUAGE))
     .replaceAll("__SITE_TITLE__", escapeHtml(SITE_TITLE))
-    .replaceAll("__SITE_DESCRIPTION__", escapeHtml(SITE_DESCRIPTION));
+    .replaceAll("__SITE_DESCRIPTION__", escapeHtml(SITE_DESCRIPTION))
+    .replaceAll("__CUSTOM_HEAD_HTML__", CUSTOM_HEAD_HTML)
+    .replaceAll("__CUSTOM_BODY_HTML__", CUSTOM_BODY_HTML);
 }
 
 app.get("/main.js", (req, res) => {
