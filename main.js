@@ -237,7 +237,27 @@ function openDatabase() {
     };
 
     request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
+
+    request.onerror = () => {
+      const error = request.error;
+
+      // Auto-guérison : la base existante a une version supérieure
+      // à celle demandée par ce code (typiquement causé par un vieux
+      // main.js servi depuis le cache du Service Worker).
+      if (error && error.name === "VersionError") {
+        const deleteRequest = indexedDB.deleteDatabase(DB_NAME);
+
+        deleteRequest.onsuccess = () => {
+          // On retente l'ouverture une fois la base supprimée.
+          openDatabase().then(resolve).catch(reject);
+        };
+
+        deleteRequest.onerror = () => reject(deleteRequest.error);
+        return;
+      }
+
+      reject(error);
+    };
   });
 }
 
