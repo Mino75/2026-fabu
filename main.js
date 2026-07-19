@@ -219,45 +219,39 @@ const t = getTranslations();
 
 function openDatabase() {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, DB_VERSION);
+    // 1. On ouvre sans préciser de version pour connaître la version existante
+    //    (fonctionne offline : c'est 100% local, aucun accès réseau).
+    const probe = indexedDB.open(DB_NAME);
 
-    request.onupgradeneeded = () => {
-      const db = request.result;
+    probe.onsuccess = () => {
+      const existingVersion = probe.result.version;
+      probe.result.close();
 
-      if (!db.objectStoreNames.contains(INDEX_STORE)) {
-        db.createObjectStore(INDEX_STORE, { keyPath: "key" });
-      }
+      // On ne demande jamais moins que ce qui existe déjà.
+      const targetVersion = Math.max(DB_VERSION, existingVersion);
 
-      if (!db.objectStoreNames.contains(RECORD_STORE)) {
-        const store = db.createObjectStore(RECORD_STORE, { keyPath: "key" });
-        store.createIndex("slug", "slug", { unique: false });
-        store.createIndex("type", "type", { unique: false });
-        store.createIndex("updatedAt", "updatedAt", { unique: false });
-      }
+      const request = indexedDB.open(DB_NAME, targetVersion);
+
+      request.onupgradeneeded = () => {
+        const db = request.result;
+
+        if (!db.objectStoreNames.contains(INDEX_STORE)) {
+          db.createObjectStore(INDEX_STORE, { keyPath: "key" });
+        }
+
+        if (!db.objectStoreNames.contains(RECORD_STORE)) {
+          const store = db.createObjectStore(RECORD_STORE, { keyPath: "key" });
+          store.createIndex("slug", "slug", { unique: false });
+          store.createIndex("type", "type", { unique: false });
+          store.createIndex("updatedAt", "updatedAt", { unique: false });
+        }
+      };
+
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
     };
 
-    request.onsuccess = () => resolve(request.result);
-
-    request.onerror = () => {
-      const error = request.error;
-
-      // Auto-guérison : la base existante a une version supérieure
-      // à celle demandée par ce code (typiquement causé par un vieux
-      // main.js servi depuis le cache du Service Worker).
-      if (error && error.name === "VersionError") {
-        const deleteRequest = indexedDB.deleteDatabase(DB_NAME);
-
-        deleteRequest.onsuccess = () => {
-          // On retente l'ouverture une fois la base supprimée.
-          openDatabase().then(resolve).catch(reject);
-        };
-
-        deleteRequest.onerror = () => reject(deleteRequest.error);
-        return;
-      }
-
-      reject(error);
-    };
+    probe.onerror = () => reject(probe.error);
   });
 }
 
