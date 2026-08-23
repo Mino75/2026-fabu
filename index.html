@@ -63,7 +63,12 @@
       <section id="articleList" class="cards-grid"></section>
 
       <section class="load-more-row">
-        <button id="loadMoreButton" type="button" class="button-link button-secondary" hidden></button>
+        <button
+          id="loadMoreButton"
+          type="button"
+          class="button-link button-secondary"
+          hidden
+        ></button>
       </section>
     </main>
   </template>
@@ -86,22 +91,38 @@
 
   <template id="tpl-article">
     <main class="page-shell article-shell">
+
       <div class="surface article-overlay">
         <nav class="top-nav">
-          <a id="backToArticles" href="/" data-link class="back-link"></a>
+          <a
+            id="backToArticles"
+            href="/"
+            data-link
+            class="back-link"
+          ></a>
         </nav>
 
         <header class="article-header">
           <time id="articleDate" class="article-date"></time>
+
           <h1 id="articleTitle" class="article-title"></h1>
+
           <p id="articleExcerpt" class="article-excerpt"></p>
-          <div id="articleTags" class="tag-list"></div>
+
+          <div
+            id="articleTags"
+            class="tag-list"
+          ></div>
         </header>
       </div>
 
-      <article id="articleBody" class="surface article-body">
+      <article
+        id="articleBody"
+        class="surface article-body"
+      >
         <p>Loading...</p>
       </article>
+
     </main>
   </template>
 
@@ -110,7 +131,13 @@
       <section class="surface empty-state">
         <h1 id="notFoundTitle"></h1>
         <p id="notFoundText"></p>
-        <a id="notFoundBackHome" href="/" data-link class="button-link"></a>
+
+        <a
+          id="notFoundBackHome"
+          href="/"
+          data-link
+          class="button-link"
+        ></a>
       </section>
     </main>
   </template>
