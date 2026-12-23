@@ -1,0 +1,125 @@
+name: Repository Restore
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: Pack workflow run ID (blank uses committed repository.txt)
+        required: false
+        type: string
+      verify_checksums:
+        description: Verify SHA-256 checksums
+        type: boolean
+        default: true
+      allow_auto:
+        description: Allow BYTES AUTO for LLM-edited files
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  actions: read
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        if: inputs.source_run_id != ''
+        with:
+          name: repository-snapshot
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/snapshot
+      - name: Restore archive
+        shell: bash
+        env:
+          SNAPSHOT: ${{ inputs.source_run_id != '' && format('{0}/snapshot/repository.txt', runner.temp) || 'repository.txt' }}
+          VERIFY_CHECKSUMS: ${{ inputs.verify_checksums }}
+          ALLOW_AUTO: ${{ inputs.allow_auto }}
+        run: |
+          python3 - <<'PYCODE'
+          import base64, hashlib, io, json, os, re, tarfile
+          from pathlib import PurePosixPath
+
+          verify = os.environ.get('VERIFY_CHECKSUMS', 'true') == 'true'
+          allow_auto = os.environ.get('ALLOW_AUTO', 'false') == 'true'
+          marker = b'\n=== END FILE ===\n'
+          seen = set()
+          entries = []
+          with open(os.environ.get('SNAPSHOT', 'repository.txt'), 'rb') as src:
+              if src.readline() != b'REPOSITORY_FORMAT 1\n': raise ValueError('Invalid format')
+              def field(name):
+                  line = src.readline()
+                  prefix = name.encode() + b' '
+                  if not line.startswith(prefix) or not line.endswith(b'\n'): raise ValueError(f'Expected {name}')
+                  return line[len(prefix):-1].decode('utf-8')
+              # Optional instruction preamble; older snapshots remain supported.
+              start = src.tell()
+              if src.readline() == b'=== LLM INSTRUCTIONS ===\n':
+                  while True:
+                      line = src.readline()
+                      if not line: raise ValueError('Unterminated instruction block')
+                      if line == b'=== END LLM INSTRUCTIONS ===\n': break
+              else:
+                  src.seek(start)
+              # Optional tree is informational; FILE records are authoritative.
+              start = src.tell()
+              if src.readline() == b'=== REPOSITORY TREE ===\n':
+                  while True:
+                      line = src.readline()
+                      if not line: raise ValueError('Unterminated repository tree')
+                      if line == b'=== END REPOSITORY TREE ===\n': break
+              else:
+                  src.seek(start)
+              while True:
+                  first = src.readline()
+                  if not first: break
+                  if not first.startswith(b'FILE '): raise ValueError('Expected FILE')
+                  path = json.loads(first[5:])
+                  if not isinstance(path, str) or any(p in ('', '.', '..') or p.lower() == '.git' for p in path.split('/')) or '\\' in path or ':' in path or any(ord(c)<32 for c in path): raise ValueError(f'Unsafe path: {path!r}')
+                  if path in seen: raise ValueError(f'Duplicate path: {path}')
+                  seen.add(path)
+                  mode, encoding, size, digest = (field(x) for x in ('MODE','ENCODING','BYTES','SHA256'))
+                  if mode not in ('100644','100755','120000'): raise ValueError('Invalid mode')
+                  if src.readline() != b'\n': raise ValueError('Expected blank line')
+                  if size == 'AUTO' and allow_auto:
+                      chunks = []
+                      while True:
+                          line = src.readline()
+                          if not line: raise ValueError('Missing end marker')
+                          if line == marker[1:]: break
+                          chunks.append(line)
+                      payload = b''.join(chunks)
+                      if not payload.endswith(b'\n'): raise ValueError('Missing framing newline')
+                      payload = payload[:-1]
+                  else:
+                      if not re.fullmatch(r'[0-9]+', size): raise ValueError('Invalid byte length')
+                      n = int(size)
+                      payload = src.read(n)
+                      if len(payload) != n or src.read(len(marker)) != marker: raise ValueError(f'Invalid framing: {path}')
+                  if encoding == 'base64': data = base64.b64decode(payload, validate=True)
+                  elif encoding == 'utf-8': payload.decode('utf-8'); data = payload
+                  else: raise ValueError('Invalid encoding')
+                  if verify and hashlib.sha256(data).hexdigest() != digest: raise ValueError(f'Checksum mismatch: {path}')
+                  entries.append((path, mode, data))
+          for path, mode, data in entries:
+              if any(str(p) in seen for p in PurePosixPath(path).parents): raise ValueError(f'File/directory conflict: {path}')
+              if mode == '120000':
+                  target = data.decode('utf-8')
+                  if not target or target.startswith('/') or '\\' in target or ':' in target or '..' in target.split('/') or any(p.lower()=='.git' for p in target.split('/')) or any(ord(c)<32 for c in target): raise ValueError(f'Unsafe symlink: {path}')
+          with tarfile.open('restored-repository.tar.gz', 'w:gz', format=tarfile.PAX_FORMAT) as tar:
+              for path, mode, data in entries:
+                  info = tarfile.TarInfo(path)
+                  if mode == '120000':
+                      info.type = tarfile.SYMTYPE; info.linkname = data.decode('utf-8'); info.mode = 0o777
+                      tar.addfile(info)
+                  else:
+                      info.mode = 0o755 if mode == '100755' else 0o644
+                      info.size = len(data); tar.addfile(info, io.BytesIO(data))
+          PYCODE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: restored-repository
+          path: restored-repository.tar.gz
+          retention-days: 7
