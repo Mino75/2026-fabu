@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       source_run_id:
-        description: Pack workflow run ID (blank uses committed repository.txt)
+        description: Pack workflow run ID (blank uses committed snapshot files)
         required: false
         type: string
       verify_checksums:
@@ -31,10 +31,74 @@ jobs:
           run-id: ${{ inputs.source_run_id }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/snapshot
+      - name: Reassemble snapshot from repository or artifact
+        shell: bash
+        env:
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+        run: |
+          python3 - <<'PYCODE'
+          import os, re, shutil, subprocess
+          from pathlib import Path
+
+          temp = Path(os.environ["RUNNER_TEMP"])
+          pattern = re.compile(r"repository\.part-([0-9]+)-of-([0-9]+)\.txt")
+          def reserved(name):
+              return name == "repository.txt" or bool(pattern.fullmatch(name))
+
+          from_artifact = bool(os.environ.get("SOURCE_RUN_ID"))
+          if from_artifact:
+              folder = temp / "snapshot"
+              files = {f.name: f for f in folder.iterdir() if reserved(f.name)}
+              if any(f.is_symlink() or not f.is_file() for f in files.values()):
+                  raise ValueError("Invalid snapshot artifact entry")
+          else:
+              # Read committed blobs, bypassing checkout filters.
+              files = {}
+              for record in subprocess.check_output(["git", "ls-tree", "-z", "HEAD"]).split(b"\0"):
+                  if not record:
+                      continue
+                  meta, raw = record.split(b"\t", 1)
+                  name = raw.decode("utf-8")
+                  if not reserved(name):
+                      continue
+                  mode, kind, oid = meta.decode().split()
+                  if kind != "blob" or mode not in ("100644", "100755"):
+                      raise ValueError(f"Invalid snapshot Git entry: {name}")
+                  files[name] = oid
+
+          if "repository.txt" in files:
+              if len(files) != 1:
+                  raise ValueError("Ambiguous input: both single and multipart snapshots")
+              order = ["repository.txt"]
+          else:
+              parts = {}
+              totals = set()
+              for name in files:
+                  match = pattern.fullmatch(name)
+                  index, total = map(int, match.groups())
+                  if index < 1 or total < 2 or index > total or index in parts:
+                      raise ValueError(f"Invalid or duplicate part: {name}")
+                  parts[index] = name
+                  totals.add(total)
+              if len(totals) != 1 or len(parts) != next(iter(totals)):
+                  raise ValueError("Missing or inconsistent snapshot parts")
+              order = [parts[i] for i in range(1, len(parts) + 1)]
+
+          output = temp / "repository.txt"
+          with output.open("wb") as out:
+              for name in order:
+                  if from_artifact:
+                      with files[name].open("rb") as src:
+                          shutil.copyfileobj(src, out)
+                  else:
+                      subprocess.run(["git", "cat-file", "blob", files[name]], stdout=out, check=True)
+          print(f"Reassembled {len(order)} snapshot file(s), {output.stat().st_size} bytes")
+          PYCODE
+
       - name: Restore archive
         shell: bash
         env:
-          SNAPSHOT: ${{ inputs.source_run_id != '' && format('{0}/snapshot/repository.txt', runner.temp) || 'repository.txt' }}
+          SNAPSHOT: ${{ runner.temp }}/repository.txt
           VERIFY_CHECKSUMS: ${{ inputs.verify_checksums }}
           ALLOW_AUTO: ${{ inputs.allow_auto }}
         run: |
@@ -123,3 +187,4 @@ jobs:
           name: restored-repository
           path: restored-repository.tar.gz
           retention-days: 7
+          if-no-files-found: error
