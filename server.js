@@ -37,6 +37,7 @@ const SITE_HERO_BADGE = process.env.SITE_HERO_BADGE || "";
 const SITE_LANGUAGE = normalizeLanguage(process.env.SITE_LANGUAGE || "en");
 
 const DEFAULT_CONTENT_TYPE = normalizeType(process.env.DEFAULT_CONTENT_TYPE || "article") || "article";
+const SINGLE_PAGE_MODE = String(process.env.SINGLE_PAGE_MODE || "").trim().toLowerCase() === "true";
 
 const THEME_BACKGROUND_COLOR = process.env.THEME_BACKGROUND_COLOR || "#f7f8fb";
 const THEME_BACKGROUND_SECONDARY_COLOR = process.env.THEME_BACKGROUND_SECONDARY_COLOR || "#eef2f7";
@@ -79,6 +80,11 @@ async function ensureDataLayout() {
 // --------------------------------------------------
 
 async function seedDataDirIfEmpty() {
+  // A single-page CMS starts empty unless an existing article is supplied.
+  if (SINGLE_PAGE_MODE) {
+    return;
+  }
+
   const runtimeIndexPath = path.join(DATA_DIR, "article.index.json");
   const bundledDataDir = path.join(ROOT_DIR, "data");
   const bundledIndexPath = path.join(bundledDataDir, "article.index.json");
@@ -278,6 +284,37 @@ async function writeTypeIndex(type, index) {
   await writeJsonFileAtomic(getIndexFilePath(safeType), index);
 }
 
+// Single-page mode applies to the published content type.
+// Refuse to start with multiple indexed records rather than deleting data.
+async function ensureSinglePageLayout() {
+  if (!SINGLE_PAGE_MODE) {
+    return;
+  }
+
+  const index = await readTypeIndex(DEFAULT_CONTENT_TYPE);
+  if (index.length > 1) {
+    throw new Error(
+      `SINGLE_PAGE_MODE requires at most one record in ${DEFAULT_CONTENT_TYPE}.index.json. Found ${index.length}. Back up the data and retain one article before enabling this mode.`
+    );
+  }
+}
+
+// Serialize writes to the published type in single-page mode so concurrent
+// POST, PUT and DELETE requests cannot bypass the one-record limit.
+let singlePageWriteQueue = Promise.resolve();
+
+function serializeSinglePageWrite(handler) {
+  return async (req, res, next) => {
+    if (!SINGLE_PAGE_MODE || normalizeType(req.params.type) !== DEFAULT_CONTENT_TYPE) {
+      return handler(req, res, next);
+    }
+
+    const write = singlePageWriteQueue.then(() => handler(req, res, next));
+    singlePageWriteQueue = write.catch(() => {});
+    return write;
+  };
+}
+
 function extractRequestedSlugs(req) {
   const slugs = [];
 
@@ -450,6 +487,7 @@ app.get("/app-config.js", (req, res) => {
     siteDescription: SITE_DESCRIPTION,
     siteLanguage: SITE_LANGUAGE,
     defaultContentType: DEFAULT_CONTENT_TYPE,
+    singlePageMode: SINGLE_PAGE_MODE,
     heroBadge: SITE_HERO_BADGE, 
 
     themeBackgroundColor: THEME_BACKGROUND_COLOR,
@@ -580,6 +618,20 @@ app.get("/:recordFile", async (req, res, next) => {
       });
     }
 
+    if (SINGLE_PAGE_MODE) {
+      const index = await readTypeIndex(DEFAULT_CONTENT_TYPE);
+      const indexed = index.some(item =>
+        recordFile === getDefaultRecordFile(item.slug, DEFAULT_CONTENT_TYPE)
+      );
+
+      if (!indexed) {
+        return res.status(404).json({
+          ok: false,
+          error: "Record not found."
+        });
+      }
+    }
+
     const record = await readJsonFile(filePath, null);
 
     if (!record) {
@@ -650,10 +702,17 @@ app.get("/api/:type/items", adminAuth, async (req, res) => {
   }
 });
 
-app.post("/api/:type/items", adminAuth, async (req, res) => {
+app.post("/api/:type/items", adminAuth, serializeSinglePageWrite(async (req, res) => {
   try {
     const type = ensureSupportedType(req.params.type);
     const index = await readTypeIndex(type);
+
+    if (SINGLE_PAGE_MODE && type === DEFAULT_CONTENT_TYPE && index.length >= 1) {
+      return res.status(409).json({
+        ok: false,
+        error: "Single-page mode allows only one article. Update the existing article with PUT."
+      });
+    }
 
     const now = nowUtcIso();
     const record = validateRecordPayload(type, {
@@ -701,9 +760,9 @@ app.post("/api/:type/items", adminAuth, async (req, res) => {
       error: error.message
     });
   }
-});
+}));
 
-app.put("/api/:type/items", adminAuth, async (req, res) => {
+app.put("/api/:type/items", adminAuth, serializeSinglePageWrite(async (req, res) => {
   try {
     const type = ensureSupportedType(req.params.type);
 
@@ -781,9 +840,9 @@ app.put("/api/:type/items", adminAuth, async (req, res) => {
       error: error.message
     });
   }
-});
+}));
 
-app.delete("/api/:type/items", adminAuth, async (req, res) => {
+app.delete("/api/:type/items", adminAuth, serializeSinglePageWrite(async (req, res) => {
   try {
     const type = ensureSupportedType(req.params.type);
     const targetSlug = normalizeSlug(req.query.slug || req.body?.slug);
@@ -825,7 +884,7 @@ app.delete("/api/:type/items", adminAuth, async (req, res) => {
       error: error.message
     });
   }
-});
+}));
 
 
 // --------------------------------------------------
@@ -1082,6 +1141,7 @@ app.get("/service-worker.js", (req, res) => {
 // Version injected by server
 self.SW_CACHE_NAME = self.SW_CACHE_NAME || "${APP_NAME}-${CACHE_VERSION}";
 self.SW_TEMP_CACHE_NAME = self.SW_TEMP_CACHE_NAME || "${APP_NAME}-temp-${CACHE_VERSION}";
+self.SW_SINGLE_PAGE_MODE = ${SINGLE_PAGE_MODE};
 `;
 
     swContent = `${versionInjection}\n${swContent}`;
@@ -1171,6 +1231,7 @@ app.get("*", (req, res) => {
 
 ensureDataLayout()
   .then(seedDataDirIfEmpty)
+  .then(ensureSinglePageLayout)
   .then(() => {
     app.listen(PORT, () => {
       console.log(`Server running at http://localhost:${PORT}`);

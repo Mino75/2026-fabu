@@ -2,6 +2,7 @@ const app = document.getElementById("app");
 
 const APP_CONFIG = window.__APP_CONFIG__ || {};
 const CONTENT_TYPE = APP_CONFIG.defaultContentType || "article";
+const SINGLE_PAGE_MODE = APP_CONFIG.singlePageMode === true;
 const INDEX_URL = `/${CONTENT_TYPE}.index.json`;
 
 const DB_NAME = "fabu-db";
@@ -419,14 +420,14 @@ function requestToPromise(request) {
 }
 
 function getIndexStoreKey(type) {
-  return `${type}:main`;
+  return SINGLE_PAGE_MODE ? `${type}:single-page` : `${type}:main`;
 }
 
 function getRecordStoreKey(
   type,
   slug
 ) {
-  return `${type}:${slug}`;
+  return SINGLE_PAGE_MODE ? `${type}:single-page:${slug}` : `${type}:${slug}`;
 }
 
 async function saveIndexToDb(
@@ -808,6 +809,10 @@ async function loadContentIndex(
           )
       );
 
+    if (SINGLE_PAGE_MODE && normalized.length > 1) {
+      throw new Error("Single-page mode allows only one article.");
+    }
+
     await saveIndexToDb(
       type,
       normalized
@@ -838,9 +843,11 @@ async function loadContentIndex(
 
 async function loadRecordBySlug(
   type,
-  slug
+  slug,
+  loadedIndex = null
 ) {
   const indexItems =
+    loadedIndex ??
     await loadContentIndex(
       type
     );
@@ -850,6 +857,11 @@ async function loadRecordBySlug(
       item =>
         item.slug === slug
     );
+
+  // Do not reopen an article removed from the single-page index.
+  if (SINGLE_PAGE_MODE && !indexItem) {
+    return null;
+  }
 
   const offlineRecord =
     await readRecordFromDb(
@@ -935,11 +947,21 @@ function addArticleOnlyToggle() {
   button.className =
     "button-link button-secondary article-toggle";
 
+  const overlay =
+    qs(".article-overlay", articleShell);
+
   button.textContent =
-    "Article only";
+    "Show metadata";
 
   let articleOnly =
-    false;
+    true;
+
+  articleShell.classList.add("article-only-mode");
+  button.setAttribute("aria-expanded", "false");
+
+  if (overlay) {
+    overlay.inert = true;
+  }
 
   button.addEventListener(
     "click",
@@ -958,6 +980,12 @@ function addArticleOnlyToggle() {
         articleOnly
           ? "Show metadata"
           : "Article only";
+
+      button.setAttribute("aria-expanded", String(!articleOnly));
+
+      if (overlay) {
+        overlay.inert = articleOnly;
+      }
     }
   );
 
@@ -1282,6 +1310,20 @@ async function renderHome() {
       await loadContentIndex(
         CONTENT_TYPE
       );
+
+    if (SINGLE_PAGE_MODE) {
+      if (!items.length) {
+        renderNotFound();
+        return;
+      }
+
+      await renderArticlePage(
+        items[0].slug,
+        CONTENT_TYPE,
+        items
+      );
+      return;
+    }
 
     const view =
       cloneTemplate(
@@ -1618,17 +1660,24 @@ async function renderHome() {
 
 async function renderArticlePage(
   slug,
-  type = CONTENT_TYPE
+  type = CONTENT_TYPE,
+  loadedIndex = null
 ) {
   try {
     const contentType =
       type ||
       CONTENT_TYPE;
 
+    if (SINGLE_PAGE_MODE && contentType !== CONTENT_TYPE) {
+      renderNotFound();
+      return;
+    }
+
     const article =
       await loadRecordBySlug(
         contentType,
-        slug
+        slug,
+        loadedIndex
       );
 
     if (!article) {
@@ -1649,6 +1698,10 @@ async function renderArticlePage(
       "#backToArticles"
     ).textContent =
       t.backToArticles;
+
+    if (SINGLE_PAGE_MODE) {
+      qs(".top-nav").remove();
+    }
 
     qs(
       "#articleDate"

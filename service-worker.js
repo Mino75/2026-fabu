@@ -78,6 +78,7 @@ const TEMP_CACHE = CONFIG.TEMP_CACHE_NAME;
 const ASSETS = [
   '/',
   '/index.html',
+  '/app-config.js',
   '/main.js',
   '/styles.js',
   '/manifest.webmanifest',
@@ -178,6 +179,13 @@ self.addEventListener('activate', event => {
 
 // ROBUST STRATEGY: NETWORK FIRST WITH FULL APP CACHE FALLBACK
 self.addEventListener('fetch', event => {
+  // In single-page mode, administrative requests must reach the server
+  // directly so the one-article limit and HTTP 409 are never masked by cache.
+  if (self.SW_SINGLE_PAGE_MODE &&
+      (new URL(event.request.url).pathname.startsWith('/api/') || event.request.method !== 'GET')) {
+    return;
+  }
+
   // Only handle same-origin requests, let browser handle external domains naturally
   if (event.request.url.startsWith(self.location.origin)) {
     event.respondWith(handleFetch(event.request));

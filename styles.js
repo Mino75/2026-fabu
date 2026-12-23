@@ -866,6 +866,8 @@ select:focus {
 }
 
 .article-only-mode .article-overlay {
+  animation: none;
+
   transform:
     translate(
       -50%,
